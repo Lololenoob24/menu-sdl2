@@ -25,6 +25,15 @@ typedef struct {
     const char *texte;
 } Bouton;
 
+typedef struct {
+    Scene scene;
+    ModeJeu mode_courant;
+    bool partie_en_cours;
+    bool quit;
+    char message[160];
+    Uint32 message_debut;
+} Etat;
+
 static const Bouton BOUTONS_MENU[] = {
     {{250, 160, 300, 50}, "Reprendre une partie"},
     {{250, 230, 300, 50}, "Modes de jeu"},
@@ -121,166 +130,209 @@ static bool clique_dans(const Bouton *b, int x, int y) {
            y >= b->rect.y && y < b->rect.y + b->rect.h;
 }
 
-int main(int argc, char *argv[]) {
-    (void)argc;
-    (void)argv;
+static void clic_menu(Etat *etat, int cx, int cy) {
+    for (int i = 0; i < NB_BOUTONS_MENU; i++) {
+        if (!clique_dans(&BOUTONS_MENU[i], cx, cy)) continue;
+        switch (i) {
+            case 0:
+                if (etat->partie_en_cours) {
+                    etat->scene = SCENE_JEU;
+                } else {
+                    snprintf(etat->message, sizeof(etat->message),
+                             "Aucune partie en cours : choisissez un mode de jeu.");
+                    etat->message_debut = SDL_GetTicks();
+                }
+                break;
+            case 1: etat->scene = SCENE_MODES; break;
+            case 2: etat->scene = SCENE_PAGE; break;
+            case 3: etat->quit = true; break;
+        }
+    }
+}
 
+static void clic_modes(Etat *etat, int cx, int cy) {
+    for (int i = 0; i < NB_MODES; i++) {
+        if (clique_dans(&BOUTONS_MODES[i], cx, cy)) {
+            etat->mode_courant = (ModeJeu)i;
+            etat->partie_en_cours = true;
+            etat->scene = SCENE_JEU;
+        }
+    }
+    if (clique_dans(&BOUTONS_MODES[NB_MODES], cx, cy)) {
+        etat->scene = SCENE_MENU;
+    }
+}
+
+static void clic_page(Etat *etat, int cx, int cy) {
+    if (clique_dans(&BOUTON_PAGE_RETOUR, cx, cy)) {
+        etat->scene = SCENE_MENU;
+    }
+}
+
+static void clic_jeu(Etat *etat, int cx, int cy) {
+    if (clique_dans(&BOUTON_JEU_MENU, cx, cy)) {
+        etat->scene = SCENE_MENU;
+    }
+}
+
+static void gerer_clic(Etat *etat, int cx, int cy) {
+    switch (etat->scene) {
+        case SCENE_MENU: clic_menu(etat, cx, cy); break;
+        case SCENE_MODES: clic_modes(etat, cx, cy); break;
+        case SCENE_PAGE: clic_page(etat, cx, cy); break;
+        case SCENE_JEU: clic_jeu(etat, cx, cy); break;
+    }
+}
+
+static const char *titre_scene(const Etat *etat) {
+    switch (etat->scene) {
+        case SCENE_MENU: return "MENU PRINCIPAL";
+        case SCENE_MODES: return "CHOISISSEZ UN MODE DE JEU";
+        case SCENE_PAGE: return "PAGE D'INFORMATIONS";
+        case SCENE_JEU: return NOMS_MODES[etat->mode_courant];
+    }
+    return "";
+}
+
+static void dessiner_menu(SDL_Renderer *renderer, const Etat *etat, int souris_x, int souris_y) {
+    for (int i = 0; i < NB_BOUTONS_MENU; i++) {
+        dessiner_bouton(renderer, &BOUTONS_MENU[i],
+                        clique_dans(&BOUTONS_MENU[i], souris_x, souris_y));
+    }
+    if (etat->message[0] != '\0' && SDL_GetTicks() - etat->message_debut < 3000) {
+        dessiner_texteCentre(renderer, etat->message, SCREEN_WIDTH / 2, 480);
+    }
+}
+
+static void dessiner_modes(SDL_Renderer *renderer, int souris_x, int souris_y) {
+    for (int i = 0; i < NB_MODES + 1; i++) {
+        dessiner_bouton(renderer, &BOUTONS_MODES[i],
+                        clique_dans(&BOUTONS_MODES[i], souris_x, souris_y));
+    }
+}
+
+static void dessiner_page(SDL_Renderer *renderer, int souris_x, int souris_y) {
+    for (int i = 0; i < NB_LIGNES_PAGE; i++) {
+        dessiner_texte(renderer, LIGNES_PAGE[i], 100, 140 + i * 35);
+    }
+    dessiner_bouton(renderer, &BOUTON_PAGE_RETOUR,
+                    clique_dans(&BOUTON_PAGE_RETOUR, souris_x, souris_y));
+}
+
+static void dessiner_jeu(SDL_Renderer *renderer, int souris_x, int souris_y) {
+    dessiner_texteCentre(renderer, "Partie en cours...", SCREEN_WIDTH / 2, 160);
+    dessiner_texteCentre(renderer, "Ceci est un écran de jeu factice à compléter.",
+                         SCREEN_WIDTH / 2, 210);
+    dessiner_bouton(renderer, &BOUTON_JEU_MENU,
+                    clique_dans(&BOUTON_JEU_MENU, souris_x, souris_y));
+}
+
+static void dessiner(SDL_Renderer *renderer, const Etat *etat, int souris_x, int souris_y) {
+    SDL_SetRenderDrawColor(renderer, 20, 20, 20, 255);
+    SDL_RenderClear(renderer);
+
+    dessiner_texteCentre(renderer, titre_scene(etat), SCREEN_WIDTH / 2, 60);
+
+    switch (etat->scene) {
+        case SCENE_MENU: dessiner_menu(renderer, etat, souris_x, souris_y); break;
+        case SCENE_MODES: dessiner_modes(renderer, souris_x, souris_y); break;
+        case SCENE_PAGE: dessiner_page(renderer, souris_x, souris_y); break;
+        case SCENE_JEU: dessiner_jeu(renderer, souris_x, souris_y); break;
+    }
+
+    SDL_RenderPresent(renderer);
+}
+
+static void gerer_evenements(Etat *etat) {
+    SDL_Event event;
+    while (SDL_PollEvent(&event)) {
+        if (event.type == SDL_QUIT) {
+            etat->quit = true;
+        } else if (event.type == SDL_KEYDOWN && event.key.keysym.sym == SDLK_ESCAPE) {
+            if (etat->scene == SCENE_MENU) {
+                etat->quit = true;
+            } else {
+                etat->scene = SCENE_MENU;
+            }
+        } else if (event.type == SDL_MOUSEBUTTONDOWN && event.button.button == SDL_BUTTON_LEFT) {
+            gerer_clic(etat, event.button.x, event.button.y);
+        }
+    }
+}
+
+static bool demarrer(SDL_Window **fenetre, SDL_Renderer **renderer) {
     if (SDL_Init(SDL_INIT_VIDEO) != 0) {
         fprintf(stderr, "SDL_Init : %s\n", SDL_GetError());
-        return 1;
+        return false;
     }
     if (TTF_Init() != 0) {
         fprintf(stderr, "TTF_Init : %s\n", TTF_GetError());
         SDL_Quit();
-        return 1;
+        return false;
     }
 
-    SDL_Window *fenetre = SDL_CreateWindow("Menu SDL2",
-                                           SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
-                                           SCREEN_WIDTH, SCREEN_HEIGHT,
-                                           SDL_WINDOW_SHOWN);
-    if (fenetre == NULL) {
+    *fenetre = SDL_CreateWindow("Menu SDL2",
+                                SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
+                                SCREEN_WIDTH, SCREEN_HEIGHT,
+                                SDL_WINDOW_SHOWN);
+    if (*fenetre == NULL) {
         fprintf(stderr, "SDL_CreateWindow : %s\n", SDL_GetError());
         TTF_Quit();
         SDL_Quit();
-        return 1;
+        return false;
     }
 
-    SDL_Renderer *renderer = SDL_CreateRenderer(fenetre, -1, SDL_RENDERER_ACCELERATED);
-    if (renderer == NULL) {
-        renderer = SDL_CreateRenderer(fenetre, -1, SDL_RENDERER_SOFTWARE);
+    *renderer = SDL_CreateRenderer(*fenetre, -1, SDL_RENDERER_ACCELERATED);
+    if (*renderer == NULL) {
+        *renderer = SDL_CreateRenderer(*fenetre, -1, SDL_RENDERER_SOFTWARE);
     }
-    if (renderer == NULL) {
+    if (*renderer == NULL) {
         fprintf(stderr, "SDL_CreateRenderer : %s\n", SDL_GetError());
-        SDL_DestroyWindow(fenetre);
+        SDL_DestroyWindow(*fenetre);
         TTF_Quit();
         SDL_Quit();
-        return 1;
+        return false;
     }
 
     if (!charger_police()) {
-        SDL_DestroyRenderer(renderer);
-        SDL_DestroyWindow(fenetre);
+        SDL_DestroyRenderer(*renderer);
+        SDL_DestroyWindow(*fenetre);
         TTF_Quit();
         SDL_Quit();
-        return 1;
+        return false;
     }
 
-    bool quit = false;
-    Scene scene = SCENE_MENU;
-    ModeJeu mode_courant = MODE_AVENTURE;
-    bool partie_en_cours = false;
-    char message[160] = "";
-    Uint32 message_debut = 0;
+    return true;
+}
 
-    while (!quit) {
-        int souris_x = 0, souris_y = 0;
-        SDL_GetMouseState(&souris_x, &souris_y);
-
-        SDL_Event event;
-        while (SDL_PollEvent(&event)) {
-            if (event.type == SDL_QUIT) {
-                quit = true;
-            } else if (event.type == SDL_KEYDOWN && event.key.keysym.sym == SDLK_ESCAPE) {
-                if (scene == SCENE_MENU) quit = true;
-                else scene = SCENE_MENU;
-            } else if (event.type == SDL_MOUSEBUTTONDOWN && event.button.button == SDL_BUTTON_LEFT) {
-                int cx = event.button.x;
-                int cy = event.button.y;
-                switch (scene) {
-                    case SCENE_MENU:
-                        for (int i = 0; i < NB_BOUTONS_MENU; i++) {
-                            if (!clique_dans(&BOUTONS_MENU[i], cx, cy)) continue;
-                            switch (i) {
-                                case 0:
-                                    if (partie_en_cours) {
-                                        scene = SCENE_JEU;
-                                    } else {
-                                        snprintf(message, sizeof(message),
-                                                 "Aucune partie en cours : choisissez un mode de jeu.");
-                                        message_debut = SDL_GetTicks();
-                                    }
-                                    break;
-                                case 1: scene = SCENE_MODES; break;
-                                case 2: scene = SCENE_PAGE; break;
-                                case 3: quit = true; break;
-                            }
-                        }
-                        break;
-                    case SCENE_MODES:
-                        for (int i = 0; i < NB_MODES; i++) {
-                            if (clique_dans(&BOUTONS_MODES[i], cx, cy)) {
-                                mode_courant = (ModeJeu)i;
-                                partie_en_cours = true;
-                                scene = SCENE_JEU;
-                            }
-                        }
-                        if (clique_dans(&BOUTONS_MODES[NB_MODES], cx, cy)) {
-                            scene = SCENE_MENU;
-                        }
-                        break;
-                    case SCENE_PAGE:
-                        if (clique_dans(&BOUTON_PAGE_RETOUR, cx, cy)) scene = SCENE_MENU;
-                        break;
-                    case SCENE_JEU:
-                        if (clique_dans(&BOUTON_JEU_MENU, cx, cy)) scene = SCENE_MENU;
-                        break;
-                }
-            }
-        }
-
-        SDL_SetRenderDrawColor(renderer, 20, 20, 20, 255);
-        SDL_RenderClear(renderer);
-
-        const char *titre = "";
-        switch (scene) {
-            case SCENE_MENU: titre = "MENU PRINCIPAL"; break;
-            case SCENE_MODES: titre = "CHOISISSEZ UN MODE DE JEU"; break;
-            case SCENE_PAGE: titre = "PAGE D'INFORMATIONS"; break;
-            case SCENE_JEU: titre = NOMS_MODES[mode_courant]; break;
-        }
-        dessiner_texteCentre(renderer, titre, SCREEN_WIDTH / 2, 60);
-
-        switch (scene) {
-            case SCENE_MENU:
-                for (int i = 0; i < NB_BOUTONS_MENU; i++) {
-                    dessiner_bouton(renderer, &BOUTONS_MENU[i],
-                                    clique_dans(&BOUTONS_MENU[i], souris_x, souris_y));
-                }
-                if (message[0] != '\0' && SDL_GetTicks() - message_debut < 3000) {
-                    dessiner_texteCentre(renderer, message, SCREEN_WIDTH / 2, 480);
-                }
-                break;
-            case SCENE_MODES:
-                for (int i = 0; i < NB_MODES + 1; i++) {
-                    dessiner_bouton(renderer, &BOUTONS_MODES[i],
-                                    clique_dans(&BOUTONS_MODES[i], souris_x, souris_y));
-                }
-                break;
-            case SCENE_PAGE:
-                for (int i = 0; i < NB_LIGNES_PAGE; i++) {
-                    dessiner_texte(renderer, LIGNES_PAGE[i], 100, 140 + i * 35);
-                }
-                dessiner_bouton(renderer, &BOUTON_PAGE_RETOUR,
-                                clique_dans(&BOUTON_PAGE_RETOUR, souris_x, souris_y));
-                break;
-            case SCENE_JEU:
-                dessiner_texteCentre(renderer, "Partie en cours...", SCREEN_WIDTH / 2, 160);
-                dessiner_texteCentre(renderer, "Ceci est un écran de jeu factice à compléter.",
-                                     SCREEN_WIDTH / 2, 210);
-                dessiner_bouton(renderer, &BOUTON_JEU_MENU,
-                                clique_dans(&BOUTON_JEU_MENU, souris_x, souris_y));
-                break;
-        }
-
-        SDL_RenderPresent(renderer);
-        SDL_Delay(16);
-    }
-
+static void fermer(SDL_Window *fenetre, SDL_Renderer *renderer) {
     TTF_CloseFont(police);
     TTF_Quit();
     SDL_DestroyRenderer(renderer);
     SDL_DestroyWindow(fenetre);
     SDL_Quit();
+}
+
+int main(int argc, char *argv[]) {
+    (void)argc;
+    (void)argv;
+
+    SDL_Window *fenetre = NULL;
+    SDL_Renderer *renderer = NULL;
+    if (!demarrer(&fenetre, &renderer)) {
+        return 1;
+    }
+
+    Etat etat = {SCENE_MENU, MODE_AVENTURE, false, false, "", 0};
+
+    while (!etat.quit) {
+        int souris_x = 0, souris_y = 0;
+        SDL_GetMouseState(&souris_x, &souris_y);
+        gerer_evenements(&etat);
+        dessiner(renderer, &etat, souris_x, souris_y);
+        SDL_Delay(16);
+    }
+
+    fermer(fenetre, renderer);
     return 0;
 }
