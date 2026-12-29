@@ -3,8 +3,15 @@
 #include <stdio.h>
 #include <stdbool.h>
 
+#include "jeu.h"
+
 #define SCREEN_WIDTH 800
 #define SCREEN_HEIGHT 600
+
+#define GRILLE_X 40
+#define GRILLE_Y 110
+#define CASE_TAILLE 64
+#define PANNEAU_X 400
 
 typedef enum {
     SCENE_MENU,
@@ -12,13 +19,6 @@ typedef enum {
     SCENE_PAGE,
     SCENE_JEU
 } Scene;
-
-typedef enum {
-    MODE_AVENTURE = 0,
-    MODE_ARCADE = 1,
-    MODE_DEFI = 2,
-    NB_MODES = 3
-} ModeJeu;
 
 typedef struct {
     SDL_Rect rect;
@@ -32,7 +32,20 @@ typedef struct {
     bool quit;
     char message[160];
     Uint32 message_debut;
+    Partie partie;
 } Etat;
+
+static const SDL_Color COULEUR_TEXTE = {255, 255, 255, 255};
+static const SDL_Color COULEUR_NOIRE = {0, 0, 0, 255};
+static const SDL_Color COULEUR_CADRE = {100, 100, 100, 255};
+
+static const SDL_Color COULEURS[NB_COULEURS] = {
+    {70, 130, 220, 255},
+    {210, 80, 80, 255},
+    {80, 170, 90, 255},
+    {230, 200, 70, 255}
+};
+static const char LETTRES[NB_COULEURS] = {'A', 'B', 'C', 'D'};
 
 static const Bouton BOUTONS_MENU[] = {
     {{250, 160, 300, 50}, "Reprendre une partie"},
@@ -50,7 +63,7 @@ static const Bouton BOUTONS_MODES[] = {
 };
 
 static const Bouton BOUTON_PAGE_RETOUR = {{250, 460, 300, 50}, "Retour"};
-static const Bouton BOUTON_JEU_MENU = {{250, 460, 300, 50}, "Retour au menu"};
+static const Bouton BOUTON_JEU_MENU = {{PANNEAU_X, 500, 360, 50}, "Retour au menu"};
 
 static const char *NOMS_MODES[NB_MODES] = {"Mode Aventure", "Mode Arcade", "Mode Défi"};
 
@@ -66,6 +79,7 @@ static const char *LIGNES_PAGE[] = {
 #define NB_LIGNES_PAGE 7
 
 static TTF_Font *police = NULL;
+static TTF_Font *police_petite = NULL;
 
 static const char *CHEMINS_POLICE[] = {
     "font.ttf",
@@ -78,20 +92,26 @@ static const char *CHEMINS_POLICE[] = {
     NULL
 };
 
-static bool charger_police(void) {
+static bool charger_polices(void) {
     for (int i = 0; CHEMINS_POLICE[i] != NULL; i++) {
         police = TTF_OpenFont(CHEMINS_POLICE[i], 28);
         if (police != NULL) {
-            printf("Police chargée : %s\n", CHEMINS_POLICE[i]);
-            return true;
+            police_petite = TTF_OpenFont(CHEMINS_POLICE[i], 20);
+            if (police_petite != NULL) {
+                printf("Polices chargées : %s\n", CHEMINS_POLICE[i]);
+                return true;
+            }
+            TTF_CloseFont(police);
+            police = NULL;
         }
     }
     fprintf(stderr, "Erreur : aucune police TTF trouvée. Placez font.ttf à côté de l'exécutable.\n");
     return false;
 }
 
-static void dessiner_texte(SDL_Renderer *renderer, const char *texte, int x, int y) {
-    SDL_Surface *surface = TTF_RenderUTF8_Blended(police, texte, (SDL_Color){255, 255, 255, 255});
+static void dessiner_texte(SDL_Renderer *renderer, TTF_Font *f, const char *texte,
+                           int x, int y, SDL_Color couleur) {
+    SDL_Surface *surface = TTF_RenderUTF8_Blended(f, texte, couleur);
     if (surface == NULL) return;
     SDL_Texture *texture = SDL_CreateTextureFromSurface(renderer, surface);
     if (texture != NULL) {
@@ -102,10 +122,11 @@ static void dessiner_texte(SDL_Renderer *renderer, const char *texte, int x, int
     SDL_FreeSurface(surface);
 }
 
-static void dessiner_texteCentre(SDL_Renderer *renderer, const char *texte, int centre_x, int y) {
+static void dessiner_texteCentre(SDL_Renderer *renderer, TTF_Font *f, const char *texte,
+                                 int centre_x, int y, SDL_Color couleur) {
     int w = 0, h = 0;
-    TTF_SizeUTF8(police, texte, &w, &h);
-    dessiner_texte(renderer, texte, centre_x - w / 2, y);
+    TTF_SizeUTF8(f, texte, &w, &h);
+    dessiner_texte(renderer, f, texte, centre_x - w / 2, y, couleur);
 }
 
 static void dessiner_bouton(SDL_Renderer *renderer, const Bouton *b, bool survol) {
@@ -120,14 +141,17 @@ static void dessiner_bouton(SDL_Renderer *renderer, const Bouton *b, bool survol
 
     int w = 0, h = 0;
     TTF_SizeUTF8(police, b->texte, &w, &h);
-    dessiner_texte(renderer, b->texte,
+    dessiner_texte(renderer, police, b->texte,
                    b->rect.x + (b->rect.w - w) / 2,
-                   b->rect.y + (b->rect.h - h) / 2);
+                   b->rect.y + (b->rect.h - h) / 2, COULEUR_TEXTE);
+}
+
+static bool clique_rect(const SDL_Rect *r, int x, int y) {
+    return x >= r->x && x < r->x + r->w && y >= r->y && y < r->y + r->h;
 }
 
 static bool clique_dans(const Bouton *b, int x, int y) {
-    return x >= b->rect.x && x < b->rect.x + b->rect.w &&
-           y >= b->rect.y && y < b->rect.y + b->rect.h;
+    return clique_rect(&b->rect, x, y);
 }
 
 static void clic_menu(Etat *etat, int cx, int cy) {
@@ -154,6 +178,7 @@ static void clic_modes(Etat *etat, int cx, int cy) {
     for (int i = 0; i < NB_MODES; i++) {
         if (clique_dans(&BOUTONS_MODES[i], cx, cy)) {
             etat->mode_courant = (ModeJeu)i;
+            partie_initialiser(&etat->partie, i);
             etat->partie_en_cours = true;
             etat->scene = SCENE_JEU;
         }
@@ -169,9 +194,65 @@ static void clic_page(Etat *etat, int cx, int cy) {
     }
 }
 
+static SDL_Rect rect_case(int l, int c) {
+    SDL_Rect r = {GRILLE_X + c * CASE_TAILLE, GRILLE_Y + l * CASE_TAILLE,
+                  CASE_TAILLE, CASE_TAILLE};
+    return r;
+}
+
+static SDL_Rect rect_bouton_couleur(int i) {
+    SDL_Rect r = {GRILLE_X + i * (CASE_TAILLE + 10),
+                  GRILLE_Y + TAILLE_GRILLE * CASE_TAILLE + 20,
+                  CASE_TAILLE, 44};
+    return r;
+}
+
+static bool dans_grille(int x, int y) {
+    return x >= GRILLE_X && x < GRILLE_X + TAILLE_GRILLE * CASE_TAILLE &&
+           y >= GRILLE_Y && y < GRILLE_Y + TAILLE_GRILLE * CASE_TAILLE;
+}
+
+static bool tour_humain(const Partie *p) {
+    return !(p->mode == MODE_ARCADE && p->tour == PROPRIAIRE_J2);
+}
+
+static void message_partie(Partie *p, const char *texte) {
+    snprintf(p->message, sizeof(p->message), "%s", texte);
+}
+
 static void clic_jeu(Etat *etat, int cx, int cy) {
+    Partie *p = &etat->partie;
     if (clique_dans(&BOUTON_JEU_MENU, cx, cy)) {
         etat->scene = SCENE_MENU;
+        return;
+    }
+    if (p->termine || !tour_humain(p)) return;
+
+    for (int i = 0; i < NB_COULEURS; i++) {
+        SDL_Rect r = rect_bouton_couleur(i);
+        if (clique_rect(&r, cx, cy)) {
+            p->couleur_choisie = i;
+            p->message[0] = '\0';
+            return;
+        }
+    }
+
+    if (!dans_grille(cx, cy)) return;
+    if (p->couleur_choisie < 0) {
+        message_partie(p, "Choisis d'abord une couleur (A-D).");
+        return;
+    }
+    char erreur[160];
+    if (!coup_valide(p, p->tour, p->couleur_choisie, erreur, sizeof(erreur))) {
+        message_partie(p, erreur);
+        p->couleur_choisie = -1;
+        return;
+    }
+    jouer_coup(p, p->tour, p->couleur_choisie);
+    p->couleur_choisie = -1;
+    if (p->mode == MODE_ARCADE && !p->termine && p->tour == PROPRIAIRE_J2) {
+        int choix = ia_choisir_couleur(p);
+        if (choix >= 0) jouer_coup(p, PROPRIAIRE_J2, choix);
     }
 }
 
@@ -200,7 +281,8 @@ static void dessiner_menu(SDL_Renderer *renderer, const Etat *etat, int souris_x
                         clique_dans(&BOUTONS_MENU[i], souris_x, souris_y));
     }
     if (etat->message[0] != '\0' && SDL_GetTicks() - etat->message_debut < 3000) {
-        dessiner_texteCentre(renderer, etat->message, SCREEN_WIDTH / 2, 480);
+        dessiner_texteCentre(renderer, police_petite, etat->message,
+                             SCREEN_WIDTH / 2, 480, COULEUR_TEXTE);
     }
 }
 
@@ -213,16 +295,113 @@ static void dessiner_modes(SDL_Renderer *renderer, int souris_x, int souris_y) {
 
 static void dessiner_page(SDL_Renderer *renderer, int souris_x, int souris_y) {
     for (int i = 0; i < NB_LIGNES_PAGE; i++) {
-        dessiner_texte(renderer, LIGNES_PAGE[i], 100, 140 + i * 35);
+        dessiner_texte(renderer, police_petite, LIGNES_PAGE[i], 100, 140 + i * 35, COULEUR_TEXTE);
     }
     dessiner_bouton(renderer, &BOUTON_PAGE_RETOUR,
                     clique_dans(&BOUTON_PAGE_RETOUR, souris_x, souris_y));
 }
 
-static void dessiner_jeu(SDL_Renderer *renderer, int souris_x, int souris_y) {
-    dessiner_texteCentre(renderer, "Partie en cours...", SCREEN_WIDTH / 2, 160);
-    dessiner_texteCentre(renderer, "Ceci est un écran de jeu factice à compléter.",
-                         SCREEN_WIDTH / 2, 210);
+static void dessiner_cadre(SDL_Renderer *renderer, SDL_Rect r, SDL_Color couleur, int epaisseur) {
+    SDL_SetRenderDrawColor(renderer, couleur.r, couleur.g, couleur.b, 255);
+    for (int i = 0; i < epaisseur; i++) {
+        SDL_Rect contour = {r.x + i, r.y + i, r.w - 2 * i, r.h - 2 * i};
+        SDL_RenderDrawRect(renderer, &contour);
+    }
+}
+
+static void dessiner_lettre(SDL_Renderer *renderer, int indice, SDL_Rect r) {
+    char lettre[2] = {LETTRES[indice], '\0'};
+    SDL_Color encre = (indice == 3) ? COULEUR_NOIRE : COULEUR_TEXTE;
+    int w = 0, h = 0;
+    TTF_SizeUTF8(police, lettre, &w, &h);
+    dessiner_texte(renderer, police, lettre,
+                   r.x + (r.w - w) / 2, r.y + (r.h - h) / 2, encre);
+}
+
+static void dessiner_grille(SDL_Renderer *renderer, const Partie *p) {
+    for (int l = 0; l < TAILLE_GRILLE; l++) {
+        for (int c = 0; c < TAILLE_GRILLE; c++) {
+            SDL_Rect r = rect_case(l, c);
+            SDL_Color fond = COULEURS[p->couleur[l][c]];
+            SDL_SetRenderDrawColor(renderer, fond.r, fond.g, fond.b, 255);
+            SDL_RenderFillRect(renderer, &r);
+            int proprio = p->proprietaire[l][c];
+            if (proprio == PROPRIAIRE_J1) {
+                dessiner_cadre(renderer, r, COULEUR_TEXTE, 3);
+            } else if (proprio == PROPRIAIRE_J2) {
+                dessiner_cadre(renderer, r, COULEUR_NOIRE, 3);
+            } else {
+                dessiner_cadre(renderer, r, COULEUR_CADRE, 1);
+            }
+            dessiner_lettre(renderer, p->couleur[l][c], r);
+        }
+    }
+}
+
+static void dessiner_boutons_couleur(SDL_Renderer *renderer, const Partie *p) {
+    for (int i = 0; i < NB_COULEURS; i++) {
+        SDL_Rect r = rect_bouton_couleur(i);
+        SDL_Color fond = COULEURS[i];
+        SDL_SetRenderDrawColor(renderer, fond.r, fond.g, fond.b, 255);
+        SDL_RenderFillRect(renderer, &r);
+        if (p->couleur_choisie == i) {
+            dessiner_cadre(renderer, r, COULEUR_TEXTE, 3);
+        } else {
+            dessiner_cadre(renderer, r, COULEUR_CADRE, 1);
+        }
+        dessiner_lettre(renderer, i, r);
+    }
+}
+
+static void ligne_panneau(SDL_Renderer *renderer, const char *texte, int *y) {
+    dessiner_texte(renderer, police_petite, texte, PANNEAU_X, *y, COULEUR_TEXTE);
+    *y += 26;
+}
+
+static void dessiner_panneau_jeu(SDL_Renderer *renderer, const Partie *p) {
+    int y = GRILLE_Y;
+    char tampon[160];
+
+    if (p->mode == MODE_AVENTURE) {
+        ligne_panneau(renderer, "Mode solo : couvre toute", &y);
+        ligne_panneau(renderer, "la grille pour gagner.", &y);
+    } else if (p->mode == MODE_ARCADE) {
+        ligne_panneau(renderer, "Mode arcade : contre l'IA.", &y);
+    } else {
+        ligne_panneau(renderer, "Mode défi : face à face.", &y);
+    }
+    y += 10;
+
+    snprintf(tampon, sizeof(tampon), "Joueur 1 : %d cases", p->nb_cases_zone[PROPRIAIRE_J1]);
+    ligne_panneau(renderer, tampon, &y);
+    if (p->mode != MODE_AVENTURE) {
+        if (p->mode == MODE_ARCADE) {
+            snprintf(tampon, sizeof(tampon), "IA : %d cases", p->nb_cases_zone[PROPRIAIRE_J2]);
+        } else {
+            snprintf(tampon, sizeof(tampon), "Joueur 2 : %d cases", p->nb_cases_zone[PROPRIAIRE_J2]);
+        }
+        ligne_panneau(renderer, tampon, &y);
+        if (!p->termine) {
+            snprintf(tampon, sizeof(tampon), "Tour : joueur %d", p->tour);
+            ligne_panneau(renderer, tampon, &y);
+        }
+    }
+    y += 10;
+
+    if (p->message[0] != '\0') ligne_panneau(renderer, p->message, &y);
+    y += 10;
+
+    ligne_panneau(renderer, "1. Choisis une couleur", &y);
+    ligne_panneau(renderer, "   avec les boutons A-D.", &y);
+    ligne_panneau(renderer, "2. Clique une case de la", &y);
+    ligne_panneau(renderer, "   grille pour valider.", &y);
+    ligne_panneau(renderer, "Échap : menu principal.", &y);
+}
+
+static void dessiner_jeu(SDL_Renderer *renderer, const Etat *etat, int souris_x, int souris_y) {
+    dessiner_grille(renderer, &etat->partie);
+    dessiner_boutons_couleur(renderer, &etat->partie);
+    dessiner_panneau_jeu(renderer, &etat->partie);
     dessiner_bouton(renderer, &BOUTON_JEU_MENU,
                     clique_dans(&BOUTON_JEU_MENU, souris_x, souris_y));
 }
@@ -231,13 +410,13 @@ static void dessiner(SDL_Renderer *renderer, const Etat *etat, int souris_x, int
     SDL_SetRenderDrawColor(renderer, 20, 20, 20, 255);
     SDL_RenderClear(renderer);
 
-    dessiner_texteCentre(renderer, titre_scene(etat), SCREEN_WIDTH / 2, 60);
+    dessiner_texteCentre(renderer, police, titre_scene(etat), SCREEN_WIDTH / 2, 60, COULEUR_TEXTE);
 
     switch (etat->scene) {
         case SCENE_MENU: dessiner_menu(renderer, etat, souris_x, souris_y); break;
         case SCENE_MODES: dessiner_modes(renderer, souris_x, souris_y); break;
         case SCENE_PAGE: dessiner_page(renderer, souris_x, souris_y); break;
-        case SCENE_JEU: dessiner_jeu(renderer, souris_x, souris_y); break;
+        case SCENE_JEU: dessiner_jeu(renderer, etat, souris_x, souris_y); break;
     }
 
     SDL_RenderPresent(renderer);
@@ -294,7 +473,7 @@ static bool demarrer(SDL_Window **fenetre, SDL_Renderer **renderer) {
         return false;
     }
 
-    if (!charger_police()) {
+    if (!charger_polices()) {
         SDL_DestroyRenderer(*renderer);
         SDL_DestroyWindow(*fenetre);
         TTF_Quit();
@@ -307,6 +486,7 @@ static bool demarrer(SDL_Window **fenetre, SDL_Renderer **renderer) {
 
 static void fermer(SDL_Window *fenetre, SDL_Renderer *renderer) {
     TTF_CloseFont(police);
+    TTF_CloseFont(police_petite);
     TTF_Quit();
     SDL_DestroyRenderer(renderer);
     SDL_DestroyWindow(fenetre);
@@ -323,7 +503,9 @@ int main(int argc, char *argv[]) {
         return 1;
     }
 
-    Etat etat = {SCENE_MENU, MODE_AVENTURE, false, false, "", 0};
+    Etat etat = {0};
+    etat.scene = SCENE_MENU;
+    etat.mode_courant = MODE_AVENTURE;
 
     while (!etat.quit) {
         int souris_x = 0, souris_y = 0;
