@@ -108,6 +108,7 @@ static void dessiner_texteCentre(SDL_Renderer *renderer, const char *texte, int 
     dessiner_texte(renderer, texte, centre_x - w / 2, y);
 }
 
+//création du boutton
 static void dessiner_bouton(SDL_Renderer *renderer, const Bouton *b, bool survol) {
     if (survol) {
         SDL_SetRenderDrawColor(renderer, 90, 90, 90, 255);
@@ -118,6 +119,7 @@ static void dessiner_bouton(SDL_Renderer *renderer, const Bouton *b, bool survol
     SDL_SetRenderDrawColor(renderer, 255, 255, 255, 255);
     SDL_RenderDrawRect(renderer, &b->rect);
 
+    //centrée le bouton
     int w = 0, h = 0;
     TTF_SizeUTF8(police, b->texte, &w, &h);
     dessiner_texte(renderer, b->texte,
